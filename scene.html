@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>3D Сцена</title>
+<style>
+  body { margin: 0; overflow: hidden; touch-action: none; }
+  #info {
+    position: fixed; top: 10px; left: 10px;
+    color: #fff; font-family: Arial, sans-serif;
+    background: rgba(0,0,0,0.4); padding: 8px 12px;
+    border-radius: 8px; font-size: 14px;
+  }
+  #score {
+    position: fixed; top: 10px; right: 10px;
+    color: #baffd0; font-family: Arial, sans-serif;
+    background: rgba(0,0,0,0.4); padding: 8px 14px;
+    border-radius: 8px; font-size: 18px; font-weight: bold;
+  }
+  #gain {
+    position: fixed; top: 56px; right: 16px;
+    color: #44ff88; font-family: Arial, sans-serif;
+    font-size: 22px; font-weight: bold;
+    opacity: 0; pointer-events: none;
+    text-shadow: 0 0 8px rgba(68,255,136,0.8);
+  }
+  #joy {
+    position: fixed; left: 24px; bottom: 24px;
+    width: 130px; height: 130px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.4);
+    background: rgba(0,0,0,0.25);
+    display: none; touch-action: none;
+  }
+  #knob {
+    position: absolute; left: 41px; top: 41px;
+    width: 44px; height: 44px; border-radius: 50%;
+    background: rgba(255,255,255,0.55);
+    pointer-events: none;
+  }
+  #actBtn {
+    position: fixed; right: 30px; bottom: 40px;
+    width: 74px; height: 74px; border-radius: 50%;
+    border: 3px solid #44ff88; background: rgba(30,90,50,0.6);
+    color: #baffd0; font-family: Arial, sans-serif; font-size: 15px;
+    font-weight: bold; display: none;
+    align-items: center; justify-content: center; text-align: center;
+    touch-action: none; user-select: none;
+  }
+</style>
+</head>
+<body>
+<div id="info">WASD / стрелки — движение, Shift — бег<br>E — ЗАНЮХНУТЬ ГАЗЫ (подойди со спины)</div>
+<div id="score">Очки: 0</div>
+<div id="gain">+500</div>
+<div id="joy"><div id="knob"></div></div>
+<div id="actBtn">E</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const isTouch = 'ontouchstart' in window;
+if (isTouch) {
+  document.getElementById('info').innerHTML = 'Левый джойстик — движение<br>Свайп — камера, кнопка E — действие';
+  document.getElementById('joy').style.display = 'block';
+}
+
+// ---------- сцена, камера, рендерер ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 40, 120);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 500);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+// ---------- свет ----------
+scene.add(new THREE.HemisphereLight(0xbfd6ff, 0x445522, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+sun.position.set(20, 40, 10);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -60; sun.shadow.camera.right = 60;
+sun.shadow.camera.top = 60; sun.shadow.camera.bottom = -60;
+scene.add(sun);
+
+// ---------- земля ----------
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(120, 120),
+  new THREE.MeshStandardMaterial({ color: 0x55aa44 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const grid = new THREE.GridHelper(120, 60, 0x336622, 0x336622);
+grid.position.y = 0.01;
+scene.add(grid);
+
+// ---------- препятствия ----------
+const obstacles = [];
+function addObstacle(x, z, w, h, d, color) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshStandardMaterial({ color })
+  );
+  mesh.position.set(x, h / 2, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  obstacles.push(mesh);
+}
+addObstacle(-10, -5, 3, 8, 3, 0x9999aa);
+addObstacle(10, -8, 3, 8, 3, 0x9999aa);
+addObstacle(-6, 12, 3, 8, 3, 0x9999aa);
+addObstacle(14, 10, 3, 8, 3, 0x9999aa);
+addObstacle(0, -14, 4, 2, 4, 0x8b5a2b);
+addObstacle(-14, 4, 2, 2, 2, 0x8b5a2b);
+addObstacle(6, 5, 2, 2, 2, 0x8b5a2b);
+
+// ---------- фабрика персонажей ----------
+// «Перед» персонажа смотрит в сторону -Z (глаза на -0.42)
+const eyeGeo = new THREE.SphereGeometry(0.12, 12, 12);
+const eyeMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+const pupilGeo = new THREE.SphereGeometry(0.06, 8, 8);
+const pupilMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+const lensGeo = new THREE.BoxGeometry(0.3, 0.2, 0.06);
+const bridgeGeo = new THREE.BoxGeometry(0.16, 0.05, 0.05);
+const glassMat = new THREE.MeshPhysicalMaterial({
+  color: 0x88ccff, transparent: true, opacity: 0.25,
+  roughness: 0.05, metalness: 0, transmission: 0.9
+});
+
+function createCharacter(bodyColor) {
+  const g = new THREE.Group();
+
+  const body = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.5, 1, 8, 16),
+    new THREE.MeshStandardMaterial({ color: bodyColor })
+  );
+  body.position.y = 1.2;
+  body.castShadow = true;
+  g.add(body);
+
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(eyeGeo, eyeMat);
+    eye.position.set(0.2 * side, 1.7, -0.42);
+    g.add(eye);
+    const pupil = new THREE.Mesh(pupilGeo, pupilMat);
+    pupil.position.set(0.2 * side, 1.7, -0.5);
+    g.add(pupil);
+    const lens = new THREE.Mesh(lensGeo, glassMat);
+    lens.position.set(0.2 * side, 1.7, -0.58);
+    g.add(lens);
+  }
+  const bridge = new THREE.Mesh(bridgeGeo, glassMat);
+  bridge.position.set(0, 1.76, -0.58);
+  g.add(bridge);
+
+  return { group: g, body };
+}
+
+// ---------- игрок ----------
+const player = createCharacter(0x2b6cff);
+scene.add(player.group);
+
+// ---------- статичные NPC ----------
+const npcs = [];
+const npcColors = [0xff5544, 0xffaa00, 0x22bb88, 0xaa44dd, 0xff66aa, 0x00aabb, 0xdd8844];
+const npcSpots = [
+  [-18, -12], [-22, 8], [20, -4], [8, 18], [-4, -20], [24, 20], [-24, 22]
+];
+npcSpots.forEach(([x, z], i) => {
+  const npc = createCharacter(npcColors[i % npcColors.length]);
+  npc.group.position.set(x, 0, z);
+  npc.group.rotation.y = Math.random() * Math.PI * 2;
+  npc.cooldown = 0;
+  scene.add(npc.group);
+  npcs.push(npc);
+});
+
+// ---------- очки ----------
+let score = 0;
+const scoreEl = document.getElementById('score');
+const gainEl = document.getElementById('gain');
+
+function addScore(amount) {
+  score += amount;
+  scoreEl.textContent = 'Очки: ' + score;
+  gainEl.style.transition = 'none';
+  gainEl.style.opacity = '1';
+  gainEl.style.transform = 'translateY(0)';
+  void gainEl.offsetWidth; // перезапуск CSS-анимации
+  gainEl.style.transition = 'opacity 1.2s ease-out, transform 1.2s ease-out';
+  gainEl.style.opacity = '0';
+  gainEl.style.transform = 'translateY(-30px)';
+}
+
+// ---------- управление: клавиатура и мышь ----------
+const keys = {};
+const camYaw = { angle: 0, dist: 12, pitch: 0.55 };
+let camPhi = 0;
+
+addEventListener('keydown', e => {
+  if (!keys[e.code] && e.code === 'KeyE') tryAction();
+  keys[e.code] = true;
+});
+addEventListener('keyup', e => keys[e.code] = false);
+
+addEventListener('wheel', e => {
+  camYaw.dist = Math.min(30, Math.max(4, camYaw.dist + e.deltaY * 0.01));
+});
+addEventListener('contextmenu', e => e.preventDefault());
+let dragging = false, lastX = 0;
+addEventListener('mousedown', e => { if (e.button === 2) { dragging = true; lastX = e.clientX; } });
+addEventListener('mouseup', () => dragging = false);
+addEventListener('mousemove', e => {
+  if (dragging) { camYaw.angle -= (e.clientX - lastX) * 0.005; lastX = e.clientX; }
+});
+
+// ---------- управление: сенсор ----------
+const joyEl = document.getElementById('joy');
+const knob = document.getElementById('knob');
+const actBtn = document.getElementById('actBtn');
+let joyTouchId = null, camTouchId = null, camLastX = 0;
+let joyVec = { x: 0, y: 0 }, joyMag = 0;
+
+actBtn.addEventListener('touchstart', e => {
+  e.preventDefault();
+  e.stopPropagation();
+  tryAction();
+});
+
+addEventListener('touchstart', e => {
+  for (const t of e.changedTouches) {
+    const r = joyEl.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (joyTouchId === null && Math.hypot(t.clientX - cx, t.clientY - cy) < 110) {
+      joyTouchId = t.identifier;
+    } else if (camTouchId === null) {
+      camTouchId = t.identifier;
+      camLastX = t.clientX;
+    }
+  }
+}, { passive: false });
+
+addEventListener('touchmove', e => {
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyTouchId) {
+      const r = joyEl.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      let dx = t.clientX - cx, dy = t.clientY - cy;
+      const R = r.width / 2;
+      const len = Math.hypot(dx, dy);
+      if (len > R) { dx = dx / len * R; dy = dy / len * R; }
+      joyMag = Math.min(1, len / R);
+      joyVec.x = dx / R;
+      joyVec.y = dy / R;
+      knob.style.left = (41 + dx) + 'px';
+      knob.style.top = (41 + dy) + 'px';
+    } else if (t.identifier === camTouchId) {
+      camYaw.angle -= (t.clientX - camLastX) * 0.005;
+      camLastX = t.clientX;
+    }
+  }
+  e.preventDefault();
+}, { passive: false });
+
+addEventListener('touchend', e => {
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyTouchId) {
+      joyTouchId = null; joyVec.x = 0; joyVec.y = 0; joyMag = 0;
+      knob.style.left = '41px'; knob.style.top = '41px';
+    } else if (t.identifier === camTouchId) {
+      camTouchId = null;
+    }
+  }
+});
+
+// ---------- зелёный дым ----------
+const smoke = [];
+const smokeGeo = new THREE.SphereGeometry(0.18, 8, 8);
+
+function spawnSmoke(pos) {
+  const m = new THREE.Mesh(
+    smokeGeo,
+    new THREE.MeshBasicMaterial({ color: 0x44ff66, transparent: true, opacity: 0.8 })
+  );
+  m.position.copy(pos).add(new THREE.Vector3(
+    (Math.random() - 0.5) * 0.4, Math.random() * 0.4, (Math.random() - 0.5) * 0.4
+  ));
+  scene.add(m);
+  smoke.push({
+    mesh: m,
+    vel: new THREE.Vector3(
+      (Math.random() - 0.5) * 1.5,
+      1.2 + Math.random() * 1.2,
+      (Math.random() - 0.5) * 1.5
+    ),
+    life: 1.4 + Math.random() * 0.6,
+    maxLife: 2
+  });
+}
+
+function updateSmoke(dt) {
+  for (let i = smoke.length - 1; i >= 0; i--) {
+    const p = smoke[i];
+    p.life -= dt;
+    if (p.life <= 0) {
+      scene.remove(p.mesh);
+      p.mesh.material.dispose();
+      smoke.splice(i, 1);
+      continue;
+    }
+    p.mesh.position.addScaledVector(p.vel, dt);
+    p.vel.y += 0.3 * dt;
+    p.vel.x *= 0.98; p.vel.z *= 0.98;
+    const s = 1 + (p.maxLife - p.life) * 2.5;
+    p.mesh.scale.setScalar(s);
+    p.mesh.material.opacity = Math.min(0.8, p.life / p.maxLife * 0.9);
+  }
+}
+
+// ---------- механика «оживления» ----------
+let actionState = null;
+let smokeAwarded = false;
+
+// кратчайший доворот угла
+function turnTo(current, target, k) {
+  return current + ((target - current + Math.PI * 3) % (Math.PI * 2) - Math.PI) * k;
+}
+
+function nearestTarget() {
+  let best = null, bestD = 3;
+  const pPos = player.group.position;
+  for (const npc of npcs) {
+    const d = pPos.distanceTo(npc.group.position);
+    if (d > best + 0.5) continue;
+    // «спина NPC» — локальная +Z, в мире: (sin θ, cos θ)
+    const back = new THREE.Vector3(
+      Math.sin(npc.group.rotation.y), 0, Math.cos(npc.group.rotation.y)
+    );
+    const toPlayer = new THREE.Vector3(
+      pPos.x - npc.group.position.x, 0, pPos.z - npc.group.position.z
+    ).normalize();
+    if (back.dot(toPlayer) > 0.2 && d < bestD) { best = npc; bestD = d; }
+  }
+  return best;
+}
+
+function tryAction() {
+  if (actionState) return;
+  const npc = nearestTarget();
+  if (!npc || npc.cooldown > 0) return;
+  actionState = { npc, t: 0 };
+  npc.cooldown = 3;
+  smokeAwarded = false;
+}
+
+function updateAction(dt) {
+  for (const npc of npcs) npc.cooldown = Math.max(0, npc.cooldown - dt);
+
+  const near = nearestTarget();
+  if (isTouch) actBtn.style.display = near && near.cooldown === 0 ? 'flex' : 'none';
+
+  if (!actionState) return;
+  const npc = actionState.npc;
+  actionState.t += dt;
+  const t = actionState.t;
+
+  // игрок разворачивается лицом к NPC (перед у нас на -Z → угол atan2(-dx, -dz))
+  const dx = npc.group.position.x - player.group.position.x;
+  const dz = npc.group.position.z - player.group.position.z;
+  const face = Math.atan2(-dx, -dz);
+  player.group.rotation.y = turnTo(player.group.rotation.y, face, 0.2);
+
+  // наклон к спине NPC: rotation.x наклоняет верх вперёд (в сторону -Z),
+  // смещение корпуса тоже тянем в сторону NPC
+  const lean = Math.sin(Math.min(1, t / 0.4) * Math.PI / 2) * (t < 0.9 ? 1 : Math.max(0, 1 - (t - 0.9) / 0.4));
+  player.body.rotation.x = lean * 1.0;
+  player.body.position.z = -lean * 0.35;
+
+  // дым и разовые очки
+  if (t < 0.8 && Math.random() < 0.55) {
+    spawnSmoke(new THREE.Vector3(
+      npc.group.position.x + Math.sin(npc.group.rotation.y) * 0.4,
+      1.5,
+      npc.group.position.z + Math.cos(npc.group.rotation.y) * 0.4
+    ));
+  }
+  if (t >= 0.4 && !smokeAwarded) {
+    smokeAwarded = true;
+    addScore(500);
+  }
+
+  if (t > 1.3) {
+    player.body.rotation.x = 0;
+    player.body.position.z = 0;
+    actionState = null;
+  }
+}
+
+// ---------- игровой цикл ----------
+const clock = new THREE.Clock();
+const speed = 8, runMult = 1.7;
+const vel = new THREE.Vector3();
+
+function update(dt) {
+  updateAction(dt);
+
+  if (!actionState) {
+    let inX = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+    let inZ = (keys.KeyS || keys.ArrowDown ? 1 : 0) - (keys.KeyW || keys.ArrowUp ? 1 : 0);
+    let mult = (keys.ShiftLeft || keys.ShiftRight) ? runMult : 1;
+
+    if (joyTouchId !== null) {
+      inX = joyVec.x;
+      inZ = joyVec.y;
+      mult = joyMag > 0.85 ? runMult : 1;
+    }
+
+    const input = new THREE.Vector3(inX, 0, inZ);
+    if (input.lengthSq() > 0.001) {
+      if (input.length() > 1) input.normalize();
+      const dir = new THREE.Vector3(
+        input.x * Math.cos(camYaw.angle) + input.z * Math.sin(camYaw.angle),
+        0,
+        -input.x * Math.sin(camYaw.angle) + input.z * Math.cos(camYaw.angle)
+      ).multiplyScalar(speed * mult);
+      vel.lerp(dir, 0.2);
+    } else {
+      vel.multiplyScalar(0.8);
+    }
+
+    const next = player.group.position.clone().addScaledVector(vel, dt);
+    next.x = Math.max(-58, Math.min(58, next.x));
+    next.z = Math.max(-58, Math.min(58, next.z));
+    for (const o of obstacles) {
+      const box = new THREE.Box3().setFromObject(o).expandByScalar(0.5);
+      if (box.containsPoint(new THREE.Vector3(next.x, 1, next.z))) {
+        if (!box.containsPoint(new THREE.Vector3(player.group.position.x, 1, next.z))) next.x = player.group.position.x;
+        else if (!box.containsPoint(new THREE.Vector3(next.x, 1, player.group.position.z))) next.z = player.group.position.z;
+        else { next.x = player.group.position.x; next.z = player.group.position.z; }
+      }
+    }
+    player.group.position.copy(next);
+
+    if (vel.lengthSq() > 0.1) {
+      // перед на -Z → целевой угол atan2(-vel.x, -vel.z)
+      const target = Math.atan2(-vel.x, -vel.z);
+      player.group.rotation.y = turnTo(player.group.rotation.y, target, 0.15);
+      player.body.position.y = 1.2 + Math.abs(Math.sin(clock.elapsedTime * 10)) * 0.06 * mult;
+    } else {
+      player.body.position.y += (1.2 - player.body.position.y) * 0.2;
+    }
+  }
+
+  // NPC дышат и медленно вертятся
+  npcs.forEach((npc, i) => {
+    npc.body.position.y = 1.2 + Math.sin(clock.elapsedTime * 2 + i * 1.7) * 0.03;
+    npc.group.rotation.y += dt * 0.2;
+  });
+
+  updateSmoke(dt);
+
+  // камера
+  camPhi += (camYaw.angle - camPhi) * 0.1;
+  const camTarget = new THREE.Vector3(
+    player.group.position.x + Math.sin(camPhi) * camYaw.dist * Math.cos(camYaw.pitch),
+    player.group.position.y + 2 + Math.sin(camYaw.pitch) * camYaw.dist,
+    player.group.position.z + Math.cos(camPhi) * camYaw.dist * Math.cos(camYaw.pitch)
+  );
+  camera.position.lerp(camTarget, 0.1);
+  camera.lookAt(player.group.position.x, player.group.position.y + 1.5, player.group.position.z);
+}
+
+function loop() {
+  requestAnimationFrame(loop);
+  update(Math.min(clock.getDelta(), 0.05));
+  renderer.render(scene, camera);
+}
+loop();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
